@@ -30,8 +30,8 @@ from neutron_tempest_plugin.scenario import evpn_mixin
 CONF = config.CONF
 
 
-class NetworkEvpnTest(evpn_mixin.EvpnTestMixin,
-                      base.BaseAdminTempestTestCase):
+class EvpnScenarioBase(evpn_mixin.EvpnTestMixin,
+                       base.BaseAdminTempestTestCase):
     credentials = ['primary', 'admin']
     required_extensions = ['evpn']
 
@@ -89,14 +89,15 @@ class NetworkEvpnTest(evpn_mixin.EvpnTestMixin,
         self.useFixture(api_microversion_fixture.APIMicroversionFixture(
             compute_microversion=self.compute_request_microversion))
 
-    def _create_evpn_server(self):
+    def _create_evpn_server(self, **kwargs):
         server = self.create_server(
             flavor_ref=CONF.compute.flavor_ref,
             image_ref=CONF.compute.image_ref,
             key_name=self.keypair['name'],
             networks=[{'uuid': self.network['id']}],
             security_groups=[
-                {'name': self.secgroup['name']}])
+                {'name': self.secgroup['name']}],
+            **kwargs)
         port = self.client.list_ports(
             network_id=self.network['id'],
             device_id=server['server']['id'])['ports'][0]
@@ -107,6 +108,9 @@ class NetworkEvpnTest(evpn_mixin.EvpnTestMixin,
         server = self.os_admin.servers_client.show_server(
             server_id)['server']
         return server['OS-EXT-SRV-ATTR:host']
+
+
+class NetworkEvpnTest(EvpnScenarioBase):
 
     def _test_evpn_server_connectivity_action(self, action,
                                               return_action,

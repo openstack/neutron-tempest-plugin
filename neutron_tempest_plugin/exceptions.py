@@ -51,6 +51,11 @@ class SSHScriptException(exceptions.TempestException):
     """Base class for SSH client execute_script() exceptions"""
 
 
+class EvpnVtepRequirementFailed(NeutronTempestPluginException):
+    message = ("EVPN VTEP host %(host)s does not meet the test requirements: "
+               "%(reason)s")
+
+
 class ShellError(NeutronTempestPluginException):
     pass
 

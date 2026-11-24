@@ -16,6 +16,7 @@
 from oslo_concurrency import lockutils
 from oslo_log import log as logging
 
+from neutron_tempest_plugin.common import evpn_vtep
 from neutron_tempest_plugin.common import ip
 from neutron_tempest_plugin.common import shell
 from neutron_tempest_plugin.common import ssh
@@ -27,11 +28,11 @@ CONF = config.CONF
 LOG = logging.getLogger(__name__)
 
 _FRR_CREATE_TEMPLATE = """\
-vrf evpnvrf-{vni}
+vrf {vrf}
  vni {vni}
 exit-vrf
 !
-router bgp {asn} vrf evpnvrf-{vni}
+router bgp {asn} vrf {vrf}
  no bgp ebgp-requires-policy
  address-family ipv4 unicast
   redistribute kernel
@@ -52,7 +53,7 @@ exit
 !
 router bgp {asn}
  address-family ipv4 unicast
-  import vrf evpnvrf-{vni}
+  import vrf {vrf}
  exit-address-family
 exit
 """
@@ -60,17 +61,17 @@ exit
 _FRR_DELETE_TEMPLATE = """\
 router bgp {asn}
  address-family ipv4 unicast
-  no import vrf evpnvrf-{vni}
+  no import vrf {vrf}
  exit-address-family
 exit
 !
-vrf evpnvrf-{vni}
+vrf {vrf}
  no vni {vni}
 exit-vrf
 !
-no router bgp {asn} vrf evpnvrf-{vni}
+no router bgp {asn} vrf {vrf}
 !
-no vrf evpnvrf-{vni}
+no vrf {vrf}
 """
 
 
@@ -85,7 +86,8 @@ class EVPNVNIProvisioner:
 
     def __init__(self, vtep_ip, datapath_ip, vxlan_port=4789,
                  asn=65000, peer_asn=64999,
-                 vni_range_start=1000, vni_range_end=1100):
+                 vni_range_start=1000, vni_range_end=1100,
+                 ssh_client=None):
         self.vtep_ip = vtep_ip
         self.datapath_ip = datapath_ip
         self.vxlan_port = vxlan_port
@@ -93,14 +95,14 @@ class EVPNVNIProvisioner:
         self.peer_asn = peer_asn
         self._vni_range_start = vni_range_start
         self._vni_range_end = vni_range_end
-        opts = CONF.neutron_plugin_options
-        if opts.evpn_vtep_host:
-            self._ssh_client = ssh.Client(
-                opts.evpn_vtep_host,
-                opts.evpn_vtep_username,
-                key_filename=opts.evpn_vtep_keyfile)
-        else:
-            self._ssh_client = None
+        if ssh_client is None:
+            opts = CONF.neutron_plugin_options
+            if opts.evpn_vtep_host:
+                ssh_client = ssh.Client(
+                    opts.evpn_vtep_host,
+                    opts.evpn_vtep_username,
+                    key_filename=opts.evpn_vtep_keyfile)
+        self._ssh_client = ssh_client
         # ``IPCommand`` runs commands locally when ssh_client is None and
         # remotely (on the VTEP host) otherwise.
         self._ip_cmd = ip.IPCommand(ssh_client=self._ssh_client)
@@ -120,7 +122,7 @@ class EVPNVNIProvisioner:
 
     def _create_vni_unlocked(self, vni):
         LOG.info('Creating EVPN VNI %d infrastructure', vni)
-        vrf = 'evpnvrf-%d' % vni
+        vrf = evpn_vtep.vrf_name(vni)
         bridge = 'br-%d' % vni
         vxlan = 'vxlan-%d' % vni
 
@@ -141,7 +143,7 @@ class EVPNVNIProvisioner:
                              device=bridge)
 
         self._run_vtysh(_FRR_CREATE_TEMPLATE.format(
-            vni=vni, asn=self.asn, peer_asn=self.peer_asn))
+            vrf=vrf, vni=vni, asn=self.asn, peer_asn=self.peer_asn))
 
     @lockutils.synchronized('evpn-vni-provisioner', external=True,
                             lock_path='/tmp')
@@ -150,14 +152,15 @@ class EVPNVNIProvisioner:
         # Delete kernel devices first (reverse of create). FRR rejects
         # "no vrf" while the VRF is still active / has an L3VNI tied to
         # live interfaces ("Only inactive VRFs can be deleted").
-        for dev in ('vxlan-%d' % vni, 'br-%d' % vni, 'evpnvrf-%d' % vni):
+        for dev in ('vxlan-%d' % vni, 'br-%d' % vni,
+                    evpn_vtep.vrf_name(vni)):
             try:
                 self._ip_cmd.delete_link(dev)
             except exceptions.ShellCommandFailed:
                 LOG.warning('Failed to delete %s (may not exist)', dev)
 
         self._run_vtysh(_FRR_DELETE_TEMPLATE.format(
-            vni=vni, asn=self.asn))
+            vrf=evpn_vtep.vrf_name(vni), vni=vni, asn=self.asn))
 
     def _next_vni(self):
         """Atomically read and increment the shared VNI counter file.

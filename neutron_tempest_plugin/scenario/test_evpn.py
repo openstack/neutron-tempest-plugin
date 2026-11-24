@@ -22,15 +22,16 @@ from tempest.lib.common import api_version_utils
 from tempest.lib.common.utils import data_utils
 from tempest.lib import decorators
 
-import neutron_tempest_plugin.common.evpn_provisioner as evpn_provisioner
 from neutron_tempest_plugin import config
 from neutron_tempest_plugin.scenario import base
+from neutron_tempest_plugin.scenario import evpn_mixin
 
 
 CONF = config.CONF
 
 
-class NetworkEvpnTest(base.BaseAdminTempestTestCase):
+class NetworkEvpnTest(evpn_mixin.EvpnTestMixin,
+                      base.BaseAdminTempestTestCase):
     credentials = ['primary', 'admin']
     required_extensions = ['evpn']
 
@@ -44,37 +45,13 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
     compute_min_microversion = None
 
     @classmethod
-    def _init_vni_provisioner(cls):
-        opts = CONF.neutron_plugin_options
-        if opts.evpn_vtep_ip:
-            cls.vni_provisioner = evpn_provisioner.EVPNVNIProvisioner(
-                vtep_ip=opts.evpn_vtep_ip,
-                datapath_ip=opts.evpn_datapath_ip,
-                vxlan_port=opts.evpn_vxlan_port,
-                asn=opts.evpn_asn,
-                peer_asn=opts.evpn_peer_asn,
-                vni_range_start=opts.evpn_vni_range_start,
-                vni_range_end=opts.evpn_vni_range_end)
-        else:
-            cls.vni_provisioner = None
-
-    @classmethod
-    def _allocate_vni(cls):
-        if cls.vni_provisioner:
-            vni = cls.vni_provisioner.allocate_vni()
-            cls.addClassResourceCleanup(
-                cls.vni_provisioner.delete_vni, vni)
-            return vni
-        return CONF.neutron_plugin_options.evpn_vni
-
-    @classmethod
     def resource_setup(cls):
         super().resource_setup()
         cls.compute_request_microversion = (
             api_version_utils.select_request_microversion(
                 cls.compute_min_microversion,
                 CONF.compute.min_microversion))
-        cls._init_vni_provisioner()
+        cls.setup_evpn()
         cls.network = cls.create_network()
         cls.subnet = cls.create_subnet(cls.network)
         cls.keypair = cls.create_keypair()
@@ -92,7 +69,7 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
         cls.router = cls.create_router_by_client(
             is_admin=True,
             external_network_id=None,
-            evpn_vni=cls._allocate_vni())
+            evpn_vni=cls.vni)
         cls.admin_client.add_router_interface_with_subnet_id(
             cls.router['id'], cls.subnet['id'],
             advertise_host=True)
@@ -126,11 +103,6 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
         private_ip = port['fixed_ips'][0]['ip_address']
         return server['server'], port, private_ip
 
-    def _check_evpn_connectivity(self, ip):
-        self.check_connectivity(ip,
-                                CONF.validation.image_ssh_user,
-                                self.keypair['private_key'])
-
     def _get_server_host(self, server_id):
         server = self.os_admin.servers_client.show_server(
             server_id)['server']
@@ -140,18 +112,18 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
                                               return_action,
                                               expected_state):
         server, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         action(server['id'])
         self.wait_for_server_status(server, expected_state)
-        self.ping_ip_address(private_ip, should_succeed=False)
+        self.ping_evpn(private_ip, should_succeed=False)
         return_action(server['id'])
         self.wait_for_server_active(server)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
 
     @decorators.idempotent_id('a1b2c3d4-e5f6-7890-abcd-ef1234567890')
     def test_basic_instance_evpn(self):
         _, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
 
     @decorators.idempotent_id('b2c3d4e5-f6a7-8901-bcde-f12345678901')
     def test_evpn_server_connectivity_stop_start(self):
@@ -163,11 +135,11 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
     @decorators.idempotent_id('c3d4e5f6-a7b8-9012-cdef-123456789012')
     def test_evpn_server_connectivity_reboot(self):
         server, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         self.os_primary.servers_client.reboot_server(
             server['id'], type='SOFT')
         self.wait_for_server_active(server)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
 
     @decorators.idempotent_id('0a1b2c3d-4e5f-6789-0abc-def123456789')
     def test_evpn_server_reuse_port(self):
@@ -182,7 +154,7 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
             networks=[{'port': port['id']}],
             security_groups=[
                 {'name': self.secgroup['name']}])
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         self.os_primary.servers_client.delete_server(
             server['server']['id'])
         waiters.wait_for_server_termination(
@@ -195,7 +167,7 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
             networks=[{'port': port['id']}],
             security_groups=[
                 {'name': self.secgroup['name']}])
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
 
     @decorators.idempotent_id('e5f6a7b8-c9d0-1234-efab-345678901234')
     @testtools.skipUnless(CONF.compute_feature_enabled.pause,
@@ -220,14 +192,14 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
                           'Resize is not available.')
     def test_evpn_server_connectivity_resize(self):
         server, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         self.os_primary.servers_client.resize_server(
             server['id'], flavor_ref=CONF.compute.flavor_ref_alt)
         self.wait_for_server_status(server, 'VERIFY_RESIZE')
         self.os_primary.servers_client.confirm_resize_server(
             server['id'])
         self.wait_for_server_active(server)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
 
     @decorators.idempotent_id('b8c9d0e1-f2a3-4567-bcde-678901234567')
     @testtools.skipUnless(CONF.compute_feature_enabled.cold_migration,
@@ -237,14 +209,14 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
                           'tests.')
     def test_evpn_server_connectivity_cold_migration(self):
         server, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         src_host = self._get_server_host(server['id'])
         self.os_admin.servers_client.migrate_server(server['id'])
         self.wait_for_server_status(server, 'VERIFY_RESIZE')
         self.os_primary.servers_client.confirm_resize_server(
             server['id'])
         self.wait_for_server_active(server)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         dst_host = self._get_server_host(server['id'])
         self.assertNotEqual(src_host, dst_host)
 
@@ -256,7 +228,7 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
                           'tests.')
     def test_evpn_server_connectivity_live_migration(self):
         server, _, private_ip = self._create_evpn_server()
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         src_host = self._get_server_host(server['id'])
         block_migration = (CONF.compute_feature_enabled.
                            block_migration_for_live_migration)
@@ -277,7 +249,7 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
         self.os_admin.servers_client.live_migrate_server(
             server['id'], **migration_kwargs)
         self.wait_for_server_active(server)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip)
         dst_host = self._get_server_host(server['id'])
         self.assertNotEqual(src_host, dst_host)
 
@@ -288,8 +260,8 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
     def test_evpn_subnet_move_between_vnis(self):
         # Move a subnet between two EVPN routers that use different
         # dynamically allocated VNIs and verify connectivity on each.
-        vni1 = self._allocate_vni()
-        vni2 = self._allocate_vni()
+        vni1 = self.new_vni()
+        vni2 = self.new_vni()
         network = self.create_network()
         subnet = self.create_subnet(network)
         router1 = self.create_router_by_client(
@@ -324,12 +296,16 @@ class NetworkEvpnTest(base.BaseAdminTempestTestCase):
             device_id=server['server']['id'])['ports'][0]
         private_ip = port['fixed_ips'][0]['ip_address']
 
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip, vni1)
 
         self.admin_client.remove_router_interface_with_subnet_id(
             router1['id'], subnet['id'])
-        self.ping_ip_address(private_ip, should_succeed=False)
+        self.ping_evpn(private_ip, vni1, should_succeed=False)
 
         self.admin_client.add_router_interface_with_subnet_id(
             router2['id'], subnet['id'], advertise_host=True)
-        self._check_evpn_connectivity(private_ip)
+        self.check_evpn_connectivity(private_ip, vni2)
+        # The old VNI must not reach the tenant IP any more: with overlapping
+        # tenant addresses, being reachable in one VNI says nothing about the
+        # other.
+        self.ping_evpn(private_ip, vni1, should_succeed=False)

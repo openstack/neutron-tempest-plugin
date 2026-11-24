@@ -168,7 +168,10 @@ NeutronPluginOptions = [
                default=None,
                help='SSH host for the VTEP node. When set, VNI '
                     'provisioning commands are executed remotely via '
-                    'SSH instead of locally.'),
+                    'SSH instead of locally. Connectivity checks to EVPN '
+                    'tenant IPs run on this host inside the VNI VRF, so it '
+                    'needs socat and ping, and passwordless sudo for VNI '
+                    'provisioning.'),
     cfg.StrOpt('evpn_vtep_username',
                default=None,
                help='SSH username for the VTEP host.'),

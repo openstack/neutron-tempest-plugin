@@ -23,6 +23,7 @@ from tempest.lib import decorators
 
 from neutron_tempest_plugin.common import ip as ip_utils
 from neutron_tempest_plugin.common import ssh
+from neutron_tempest_plugin.common import utils as plugin_utils
 from neutron_tempest_plugin import config
 from neutron_tempest_plugin.scenario import base
 
@@ -334,3 +335,125 @@ class NetworkConnectivityTest(base.BaseTempestTestCase):
         self.check_remote_connectivity(
             sshclient, dvr_router_port['fixed_ips'][0]['ip_address'],
             ping_count=10, servers=[vm])
+
+
+class PortForwardingWithFipConnectivityTest(base.BaseTempestTestCase):
+    """A port may have a FIP and FIP port forwardings at the same time.
+
+    Only DVR routers cannot support this combination, so the test is
+    skipped when the ``dvr`` extension is enabled.
+    """
+
+    credentials = ['primary', 'admin']
+    required_extensions = ['router', 'floating-ip-port-forwarding']
+
+    HTTP_PORT = 8080
+    PF_MESSAGE = 'PF-OK'
+
+    @classmethod
+    def skip_checks(cls):
+        super().skip_checks()
+        if utils.is_extension_enabled('dvr', 'network'):
+            raise cls.skipException(
+                'Port forwarding cannot be used together with a floating IP '
+                'on the same port when the DVR extension is enabled.')
+
+    @classmethod
+    def resource_setup(cls):
+        super().resource_setup()
+        cls.skip_if_no_extension_enabled_in_l3_agents('port_forwarding')
+        cls.keypair = cls.create_keypair()
+        cls.secgroup = cls.create_security_group(
+            name=data_utils.rand_name('secgroup-fip-pf'))
+        cls.create_loginable_secgroup_rule(secgroup_id=cls.secgroup['id'])
+        cls.create_pingable_secgroup_rule(secgroup_id=cls.secgroup['id'])
+        cls.create_secgroup_rules(
+            [{'protocol': constants.PROTO_NAME_TCP,
+              'direction': constants.INGRESS_DIRECTION,
+              'port_range_min': cls.HTTP_PORT,
+              'port_range_max': cls.HTTP_PORT}],
+            secgroup_id=cls.secgroup['id'])
+
+    def _create_topology(self):
+        network = self.create_network()
+        subnet = self.create_subnet(network)
+        router = self.create_router_by_client()
+        self.create_router_interface(router['id'], subnet['id'])
+        return network
+
+    @decorators.idempotent_id('0865ac55-245f-4fc0-8e41-4149374cf6df')
+    def test_fip_and_port_forwarding_same_external_network(self):
+        """FIP and FIP port forwarding from the same external network.
+
+        The port has a floating IP associated and, at the same time, a port
+        forwarding entry created on a second floating IP from the same
+        external network. SSH and HTTP must work through the associated
+        floating IP, HTTP must work through the forwarded floating IP and
+        SSH must not.
+        """
+        network = self._create_topology()
+
+        server_name = data_utils.rand_name('server-fip-pf')
+        server = self.create_server(
+            flavor_ref=CONF.compute.flavor_ref,
+            image_ref=CONF.compute.image_ref,
+            key_name=self.keypair['name'],
+            name=server_name,
+            networks=[{'uuid': network['id']}],
+            security_groups=[{'name': self.secgroup['name']}])['server']
+        self.wait_for_server_active(server)
+        self.wait_for_guest_os_ready(server)
+
+        port = self.client.list_ports(
+            network_id=network['id'],
+            device_id=server['id'])['ports'][0]
+
+        fip_a = self.create_and_associate_floatingip(port['id'])
+        fip_b = self.create_floatingip()
+        self.create_port_forwarding(
+            fip_b['id'], internal_port_id=port['id'],
+            internal_ip_address=port['fixed_ips'][0]['ip_address'],
+            internal_port=self.HTTP_PORT,
+            external_port=self.HTTP_PORT,
+            protocol=constants.PROTO_NAME_TCP)
+
+        fip_a_ip = fip_a['floating_ip_address']
+        fip_b_ip = fip_b['floating_ip_address']
+
+        ssh_client = ssh.Client(
+            fip_a_ip, CONF.validation.image_ssh_user,
+            pkey=self.keypair['private_key'])
+        # SSH is fully available through the FIP bound to the port.
+        self.assertIn(server_name, ssh_client.get_hostname())
+
+        self.nc_listen(
+            ssh_client, self.HTTP_PORT, constants.PROTO_NAME_TCP,
+            self.PF_MESSAGE, [server])
+
+        def fip_a_reachable():
+            return self.PF_MESSAGE in self.nc_client(
+                fip_a_ip, self.HTTP_PORT, constants.PROTO_NAME_TCP)
+
+        plugin_utils.wait_until_true(
+            fip_a_reachable, timeout=60, sleep=2,
+            exception=RuntimeError(
+                'Cannot connect to port %(port)s through FIP A %(ip)s' %
+                {'port': self.HTTP_PORT, 'ip': fip_a_ip}))
+
+        def fip_b_reachable():
+            return self.PF_MESSAGE in self.nc_client(
+                fip_b_ip, self.HTTP_PORT, constants.PROTO_NAME_TCP)
+
+        plugin_utils.wait_until_true(
+            fip_b_reachable, timeout=60, sleep=2,
+            exception=RuntimeError(
+                'Cannot connect to port %(port)s through FIP B %(ip)s' %
+                {'port': self.HTTP_PORT, 'ip': fip_b_ip}))
+
+        # FIP B only forwards HTTP_PORT, so SSH must not be reachable.
+        ssh_banner = self.nc_client(
+            fip_b_ip, 22, constants.PROTO_NAME_TCP)
+        self.assertNotIn(
+            'SSH-2.0', ssh_banner,
+            'SSH is unexpectedly reachable through the port forwarding '
+            'floating IP %s' % fip_b_ip)

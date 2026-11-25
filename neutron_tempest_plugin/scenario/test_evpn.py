@@ -309,3 +309,58 @@ class NetworkEvpnTest(evpn_mixin.EvpnTestMixin,
         # tenant addresses, being reachable in one VNI says nothing about the
         # other.
         self.ping_evpn(private_ip, vni1, should_succeed=False)
+
+    @decorators.idempotent_id('d0e1f2a3-b4c5-6789-def0-234567890abc')
+    @testtools.skipUnless(
+        CONF.neutron_plugin_options.evpn_vtep_ip,
+        'Dynamic VNI provisioning is not configured.')
+    def test_evpn_overlapping_tenant_ips(self):
+        # Tenant IPs are private to a VNI, so the same address can live in
+        # two VNIs at once. Check that each VRF reaches its own server.
+        vni1 = self.vni
+        vni2 = self.new_vni()
+
+        network2 = self.create_network()
+        # The create_subnet wrapper never reuses a CIDR reserved by this
+        # class, so create the overlapping subnet through the client.
+        subnet2 = self.client.create_subnet(
+            network_id=network2['id'],
+            cidr=self.subnet['cidr'],
+            ip_version=self._ip_version,
+            name=data_utils.rand_name('subnet-overlap'))['subnet']
+        self.assertEqual(self.subnet['cidr'], subnet2['cidr'])
+
+        router2 = self.create_router_by_client(
+            is_admin=True,
+            external_network_id=None,
+            evpn_vni=vni2)
+        self.admin_client.add_router_interface_with_subnet_id(
+            router2['id'], subnet2['id'], advertise_host=True)
+        self.addCleanup(
+            self._try_delete_resource,
+            self.admin_client.remove_router_interface_with_subnet_id,
+            router2['id'], subnet2['id'])
+
+        # The first server gets an address from the automatic allocation
+        # pool; the second one is forced to reuse it.
+        server1, _, ip1 = self._create_evpn_server()
+        server2 = self.create_server(
+            flavor_ref=CONF.compute.flavor_ref,
+            image_ref=CONF.compute.image_ref,
+            key_name=self.keypair['name'],
+            networks=[{'uuid': network2['id'], 'fixed_ip': ip1}],
+            security_groups=[
+                {'name': self.secgroup['name']}])['server']
+        port2 = self.client.list_ports(
+            network_id=network2['id'],
+            device_id=server2['id'])['ports'][0]
+        self.assertEqual(ip1, port2['fixed_ips'][0]['ip_address'])
+
+        # Each VRF must reach its own server. The hostname, set from the
+        # server name, tells them apart even though they share the same
+        # tenant IP: if the VNI were ignored, one check would fail.
+        for vni, server in ((vni1, server1), (vni2, server2)):
+            name = self.os_primary.servers_client.show_server(
+                server['id'])['server']['name']
+            hostname = self.evpn_ssh_client(ip1, vni=vni).get_hostname()
+            self.assertIn(name, hostname)

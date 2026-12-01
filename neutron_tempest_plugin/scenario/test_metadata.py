@@ -36,6 +36,7 @@ Server = collections.namedtuple(
     'Server', ['floating_ip', 'server', 'ssh_client'])
 
 QUERY_MSG = 'Queried the metadata service over IPv6'
+SUCCESS_MSG = 'Metadata service responded successfully over IPv6'
 
 
 class MetadataTest(base.BaseTempestTestCase):
@@ -149,6 +150,7 @@ class MetadataTest(base.BaseTempestTestCase):
                     http_code=$(echo "$output" | tail -1)
                     if [ "$http_code" = "200" ]; then
                         echo "$output" | head -n -1
+                        echo %(success_msg)s
                         echo %(msg)s
                         dmesg | grep -i -E "ipv6|dad|link|eth|ens"
                         exit 0
@@ -159,7 +161,8 @@ class MetadataTest(base.BaseTempestTestCase):
             echo "ERROR: curl failed after 30s (rc=$rc, output=$output)"
             echo %(msg)s
             dmesg | grep -i -E "ipv6|dad|link|eth|ens"
-        ''') % {'url': metadata_url, 'msg': QUERY_MSG}
+        ''') % {'url': metadata_url, 'msg': QUERY_MSG,
+                'success_msg': SUCCESS_MSG}
         script_b64 = base64.b64encode(script.lstrip().encode('utf8'))
         return {'user_data': script_b64}
 
@@ -169,9 +172,8 @@ class MetadataTest(base.BaseTempestTestCase):
         while int(time.time()) - start_time < timeout:
             console_output = self.os_primary.servers_client.get_console_output(
                 vm['id'])['output']
-            pos = console_output.find(QUERY_MSG)
-            if pos > -1:
-                return console_output, pos
+            if QUERY_MSG in console_output:
+                return console_output
             time.sleep(30)
         self.fail('Failed to find metadata query message in console log %s' %
                   console_output)
@@ -250,5 +252,7 @@ class MetadataTest(base.BaseTempestTestCase):
             use_advanced_image=use_advanced_image, **params)
         self.wait_for_server_active(server=vm)
         self.wait_for_guest_os_ready(vm)
-        console_output, pos = self._wait_for_metadata_query_msg(vm)
-        self.assertIn('latest', console_output[pos - 100:])
+        console_output = self._wait_for_metadata_query_msg(vm)
+        # Console output is interleaved with other boot logs, so look for a
+        # marker printed only on a successful response instead of a position.
+        self.assertIn(SUCCESS_MSG, console_output)

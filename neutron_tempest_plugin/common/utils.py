@@ -122,6 +122,11 @@ def kill_nc_process(ssh_client):
         pass
 
 
+def curl_url_remote(ssh_client, url):
+    cmd = "curl %s -k --retry 3 --connect-timeout 2" % url
+    return ssh_client.exec_command(cmd)
+
+
 def process_is_running(ssh_client, process_name):
     try:
         ssh_client.exec_command("pidof %s" % process_name)

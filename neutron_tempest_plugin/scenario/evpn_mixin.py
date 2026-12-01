@@ -143,6 +143,6 @@ class EvpnTestMixin:
         """Send payload to a tenant IP:port; return the reply as a string."""
         vni = self._resolve_vni(vni)
         if not self._uses_vrf(vni):
-            return self.nc_client(ip_address, port, 'tcp')
+            return self.nc_client(ip_address, port, 'tcp', timeout=timeout)
         return self.evpn_vtep.tcp_request(ip_address, port, vni, payload,
                                           timeout=timeout)

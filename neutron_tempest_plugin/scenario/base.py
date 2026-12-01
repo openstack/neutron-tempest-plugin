@@ -75,8 +75,15 @@ def get_ncat_server_cmd(port, protocol, msg=None):
     return cmd
 
 
-def get_ncat_client_cmd(ip_address, port, protocol, ssh_client=None):
-    cmd = 'echo "knock knock" | nc '
+def get_ncat_client_cmd(ip_address, port, protocol, ssh_client=None,
+                        timeout=None):
+    cmd = 'echo "knock knock" | '
+    if timeout:
+        # "nc -w" only bounds the connection setup: an established
+        # connection whose packets are dropped without a reset keeps nc
+        # waiting until TCP gives up (about 15 minutes).
+        cmd += 'timeout %d ' % timeout
+    cmd += 'nc '
     ncat_version = get_ncat_version(ssh_client=ssh_client)
     if ncat_version > packaging_version.Version('7.60'):
         cmd += '-d 1 '
@@ -661,14 +668,17 @@ class BaseTempestTestCase(base_api.BaseNetworkTest):
             self._log_local_network_status()
             raise
 
-    def nc_client(self, ip_address, port, protocol, ssh_client=None):
+    def nc_client(self, ip_address, port, protocol, ssh_client=None,
+                  timeout=None):
         """Check connectivity to TCP/UDP port at host via nc.
 
         If ssh_client is not given, it is executed locally on host where tests
         are executed. Otherwise ssh_client object is used to execute it.
+        If timeout is given, nc is run with the timeout command, so that it
+        is killed after that many seconds.
         """
         cmd = get_ncat_client_cmd(ip_address, port, protocol,
-                                  ssh_client=ssh_client)
+                                  ssh_client=ssh_client, timeout=timeout)
         result = shell.execute(cmd, ssh_client=ssh_client, check=False)
         return result.stdout
 

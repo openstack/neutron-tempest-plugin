@@ -13,6 +13,7 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import netaddr
 import testtools
 
 from tempest.common import waiters
@@ -368,3 +369,79 @@ class NetworkEvpnTest(EvpnScenarioBase):
                 server['id'])['server']['name']
             hostname = self.evpn_ssh_client(ip1, vni=vni).get_hostname()
             self.assertIn(name, hostname)
+
+    @staticmethod
+    def _host_cidr(ip_address, prefixlen=29):
+        # Smallest CIDR, from /prefixlen up, where ip_address is a usable
+        # host address (not the network or the broadcast address).
+        ip_address = netaddr.IPAddress(ip_address)
+        for plen in range(prefixlen, 0, -1):
+            cidr = netaddr.IPNetwork('%s/%d' % (ip_address, plen)).cidr
+            if ip_address not in (cidr.network, cidr.broadcast):
+                return cidr
+
+    @decorators.idempotent_id('061b22ad-e22d-496f-8903-ce368a1705a4')
+    @testtools.skipUnless(
+        CONF.neutron_plugin_options.evpn_vtep_ip,
+        'Dynamic VNI provisioning is not configured.')
+    def test_evpn_tenant_ip_equal_to_vtep_ip(self):
+        # VTEP IPs belong to the underlay, so a tenant IP may be equal to the
+        # VTEP IP of a chassis. Use the chassis that terminates the VNI: there
+        # the address is both a local underlay address and the route to a
+        # server inside the VNI VRF, and the VXLAN packets sent to it carry
+        # the same address as inner destination.
+        _, _, ip1 = self._create_evpn_server()
+        self.check_evpn_connectivity(ip1)
+
+        # The route to a tenant IP in the VNI VRF of the external VTEP points
+        # to the VTEP IP of the chassis that terminates the VNI.
+        gateways = self.evpn_vtep.route_gateways(ip1, self.vni)
+        self.assertNotEmpty(
+            gateways, 'No route to %s in the VRF of VNI %d on the VTEP' % (
+                ip1, self.vni))
+        vtep_ip = gateways[0]
+
+        cidr = self._host_cidr(vtep_ip)
+        gateway = next(host for host in cidr.iter_hosts()
+                       if str(host) != vtep_ip)
+        # Keep the VTEP IP out of the allocation pool, so that no other port
+        # (e.g. the DHCP/metadata port) takes it before the server does.
+        pool = (netaddr.IPSet(cidr.iter_hosts()) -
+                netaddr.IPSet([vtep_ip, gateway]))
+        network2 = self.create_network()
+        subnet2 = self.create_subnet(
+            network2, cidr=cidr, gateway=gateway,
+            allocation_pools=[{'start': str(ip_range[0]),
+                               'end': str(ip_range[-1])}
+                              for ip_range in pool.iter_ipranges()])
+        # Same router, hence same VNI and same terminating chassis.
+        self.admin_client.add_router_interface_with_subnet_id(
+            self.router['id'], subnet2['id'], advertise_host=True)
+        self.addCleanup(
+            self._try_delete_resource,
+            self.admin_client.remove_router_interface_with_subnet_id,
+            self.router['id'], subnet2['id'])
+
+        server2 = self.create_server(
+            flavor_ref=CONF.compute.flavor_ref,
+            image_ref=CONF.compute.image_ref,
+            key_name=self.keypair['name'],
+            networks=[{'uuid': network2['id'], 'fixed_ip': vtep_ip}],
+            security_groups=[
+                {'name': self.secgroup['name']}])['server']
+        port2 = self.client.list_ports(
+            network_id=network2['id'],
+            device_id=server2['id'])['ports'][0]
+        self.assertEqual(vtep_ip, port2['fixed_ips'][0]['ip_address'])
+
+        # The VTEP IP must reach the server, not the chassis: the hostname,
+        # set from the server name, tells them apart.
+        name2 = self.os_primary.servers_client.show_server(
+            server2['id'])['server']['name']
+        ssh_client2 = self.evpn_ssh_client(vtep_ip)
+        self.assertIn(name2, ssh_client2.get_hostname())
+        # The underlay is not affected: the other server is still reached
+        # through VXLAN to the same chassis VTEP IP.
+        self.check_evpn_connectivity(ip1)
+        # And a server with the VTEP IP routes to the rest of the VNI.
+        self.check_remote_connectivity(ssh_client2, ip1)

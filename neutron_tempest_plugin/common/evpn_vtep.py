@@ -44,6 +44,7 @@ import netaddr
 from oslo_log import log as logging
 from tempest.lib import exceptions as lib_exc
 
+from neutron_tempest_plugin.common import ip
 from neutron_tempest_plugin.common import shell
 from neutron_tempest_plugin.common import ssh
 from neutron_tempest_plugin import config
@@ -156,6 +157,17 @@ class EvpnVtep:
             shlex.quote(ip_address))
         result = self.execute(cmd, check=False)
         return result.exit_status == 0
+
+    def route_gateways(self, ip_address, vni):
+        """Return the gateways of the route to ip_address in the VNI VRF.
+
+        For a tenant IP learned through EVPN, these are the VTEP IPs of the
+        remote chassis that terminate the VNI (more than one with ECMP).
+        """
+        ip_version = netaddr.IPAddress(ip_address).version
+        routes = ip.IPCommand(ssh_client=self.vtep_ssh_client).list_routes(
+            ip_address, vrf=vrf_name(vni), ip_version=ip_version)
+        return [str(gateway) for route in routes for gateway in route.via_ips]
 
     def tcp_request(self, ip_address, port, vni, payload, timeout=10):
         """Send payload to ip_address:port from inside the VNI VRF.

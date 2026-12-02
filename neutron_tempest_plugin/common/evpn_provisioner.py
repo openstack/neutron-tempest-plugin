@@ -27,6 +27,10 @@ CONF = config.CONF
 
 LOG = logging.getLogger(__name__)
 
+# The VRF is not imported into the default BGP instance: tenant IPs may be
+# equal to underlay addresses (e.g. a VTEP IP), and leaking them would add
+# the tenant route to the underlay route, so VXLAN traffic to that VTEP
+# could be sent back into the VNI. The checks run inside the VRF instead.
 _FRR_CREATE_TEMPLATE = """\
 vrf {vrf}
  vni {vni}
@@ -50,21 +54,9 @@ router bgp {asn} vrf {vrf}
   route-target import {peer_asn}:{vni}
  exit-address-family
 exit
-!
-router bgp {asn}
- address-family ipv4 unicast
-  import vrf {vrf}
- exit-address-family
-exit
 """
 
 _FRR_DELETE_TEMPLATE = """\
-router bgp {asn}
- address-family ipv4 unicast
-  no import vrf {vrf}
- exit-address-family
-exit
-!
 vrf {vrf}
  no vni {vni}
 exit-vrf

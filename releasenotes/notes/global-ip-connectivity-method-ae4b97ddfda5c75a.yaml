@@ -1,0 +1,21 @@
+---
+features:
+  - |
+    Added the ``test_connectivity_global_ip_from_vm_with_fip`` test, which
+    checks the connectivity from a VM with a floating IP to
+    ``global_ip_address`` using the method configured in
+    ``global_ip_connectivity_method``. It is skipped when
+    ``global_ip_address`` is not defined.
+upgrade:
+  - |
+    Add a new configuration option called ``global_ip_connectivity_method``
+    (choices ``icmp``, ``curl``; default ``icmp``) to select how
+    ``test_connectivity_global_ip_from_vm_with_fip`` reaches
+    ``global_ip_address``: ``icmp`` pings it and ``curl`` sends an HTTPS
+    request to it, which is useful when ICMP to the Internet is filtered.
+  - |
+    The ``test_ping_global_ip_from_vm_with_fip`` test has been replaced by
+    ``test_connectivity_global_ip_from_vm_with_fip``, which keeps its
+    idempotent ID and, with the default
+    ``global_ip_connectivity_method = icmp``, its behaviour. Update any test
+    lists, regexes or skip lists that reference the old test name.

@@ -64,6 +64,14 @@ NeutronPluginOptions = [
                default='',
                help='An IP address in the Internet that can be used in '
                     'a connectivity test'),
+    cfg.StrOpt('global_ip_connectivity_method',
+               default='icmp',
+               choices=['icmp', 'curl'],
+               help='Method used by '
+                    'test_connectivity_global_ip_from_vm_with_fip to check '
+                    'the connectivity to global_ip_address: "icmp" pings it, '
+                    '"curl" sends an HTTPS request to it (useful when ICMP '
+                    'to the Internet is filtered).'),
     cfg.StrOpt('q_agent',
                default=None,
                choices=['None', 'ovs', 'sriov'],

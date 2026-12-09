@@ -252,6 +252,11 @@ class BaseSecGroupQuota(base.BaseAdminNetworkTest):
         # class we are checking quotas of SG, not SG rules, lets set quota for
         # SG rules to -1
         self._set_sg_rules_quota(-1)
+        # NOTE: The default SG quota may be very large in some deployments,
+        # which makes tests that create the maximum allowed amount of SGs
+        # (and then double it) extremely slow. Use a small quota so that the
+        # tests don't depend on the deployment's default value.
+        self._set_sg_quota(10)
 
     def _create_max_allowed_sg_amount(self):
         sg_amount = self._get_sg_amount()

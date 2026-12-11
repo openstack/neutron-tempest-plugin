@@ -16,6 +16,7 @@
 import netaddr
 
 from neutron_lib import constants as const
+from neutron_lib.placement import utils as place_utils
 from tempest.common import utils
 from tempest.lib.common.utils import data_utils
 from tempest.lib import decorators
@@ -177,8 +178,10 @@ class PortTestCasesResourceRequest(base.BaseAdminNetworkTest):
 
     def _assert_resource_request(self, port, vnic_type, min_kpps=None):
         self.assertIn('resource_request', port)
-        vnic_trait = 'CUSTOM_VNIC_TYPE_%s' % vnic_type.upper()
-        physnet_trait = 'CUSTOM_PHYSNET_%s' % self.physnet_name.upper()
+        # Neutron builds the traits with os_traits.normalize_name, which
+        # also replaces characters such as '-' with '_'.
+        vnic_trait = place_utils.vnic_type_trait(vnic_type)
+        physnet_trait = place_utils.physnet_trait(self.physnet_name)
         if utils.is_extension_enabled('port-resource-request-groups',
                                       'network'):
             min_bw_group_found = False

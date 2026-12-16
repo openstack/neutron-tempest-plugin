@@ -186,9 +186,11 @@ class IPCommand:
         return self.execute(
             f'-{ip_version}', 'route', 'del', address, 'dev', device)
 
-    def list_routes(self, *args, device=None, ip_version=4):
+    def list_routes(self, *args, device=None, ip_version=4, vrf=None):
         if not args and device:
             args = ("dev", device)
+        if vrf:
+            args = ('vrf', vrf) + tuple(args)
         output = self.execute(f'-{ip_version}', 'route', 'show', *args)
         return list(parse_routes(output))
 
@@ -351,18 +353,42 @@ class InetAddress(Address):
         return netaddr.IPNetwork(self.address)
 
 
+# TODO(eolivare): parse structured output instead of the text format, e.g.
+# "ip -j route" (iproute2 JSON) or pyroute2 on the remote host. The text
+# parser must stay as a fallback: IPCommand also runs in guest images whose
+# busybox "ip" has no JSON output (e.g. cirros).
 def parse_routes(command_output):
+    # Example of "ip route show" output with a regular route and an ECMP
+    # (multipath) route:
+    #
+    # 10.0.0.5 via 99.98.2.1 dev br-1005 proto bgp metric 20 onlink
+    # 10.0.0.6 proto bgp metric 20
+    #         nexthop via 99.98.2.1 dev br-1005 weight 1 onlink
+    #         nexthop via 99.98.2.2 dev br-1005 weight 1 onlink
+    #
+    # The regular route has its gateway ("via") on its own line. The ECMP
+    # route has one indented "nexthop" line per path, which is added to
+    # Route.nexthops instead of being returned as a separate route.
+    route = None
     for line in command_output.split('\n'):
         fields = line.strip().split()
-        if fields:
-            dest = fields[0]
-            properties = dict(parse_properties(fields[1:]))
-            if dest == 'default':
-                dest = constants.IPv4_ANY
-                via = properties.get('via')
-                if via:
-                    dest = constants.IP_ANY[netaddr.IPAddress(via).version]
-            yield Route(dest=dest, properties=properties)
+        if not fields:
+            continue
+        if fields[0] == 'nexthop' and route is not None:
+            route.nexthops.append(dict(parse_properties(fields[1:])))
+            continue
+        if route is not None:
+            yield route
+        dest = fields[0]
+        properties = dict(parse_properties(fields[1:]))
+        if dest == 'default':
+            dest = constants.IPv4_ANY
+            via = properties.get('via')
+            if via:
+                dest = constants.IP_ANY[netaddr.IPAddress(via).version]
+        route = Route(dest=dest, properties=properties, nexthops=[])
+    if route is not None:
+        yield route
 
 
 def list_ip_addresses(addresses, ip_addresses=None, port=None,
@@ -455,7 +481,8 @@ def list_listening_sockets(namespace=None):
 
 class Route(HasProperties,
             collections.namedtuple('Route',
-                                   ['dest', 'properties'])):
+                                   ['dest', 'properties', 'nexthops'],
+                                   defaults=((),))):
 
     @property
     def dest_ip(self):
@@ -466,12 +493,23 @@ class Route(HasProperties,
         return netaddr.IPAddress(self.via)
 
     @property
+    def via_ips(self):
+        """Return the gateways of the route, one per path if multipath."""
+        vias = [self.via_ip] if 'via' in self.properties else []
+        vias += [netaddr.IPAddress(nexthop['via'])
+                 for nexthop in self.nexthops if 'via' in nexthop]
+        return vias
+
+    @property
     def src_ip(self):
         return netaddr.IPAddress(self.src)
 
     def __str__(self):
         properties_str = ' '.join('%s %s' % (k, v)
                                   for k, v in self.properties.items())
+        for nexthop in self.nexthops:
+            properties_str += ' nexthop ' + ' '.join(
+                '%s %s' % (k, v) for k, v in nexthop.items())
         return '%(dest)s %(properties)s' % {'dest': self.dest,
                                             'properties': properties_str}
 

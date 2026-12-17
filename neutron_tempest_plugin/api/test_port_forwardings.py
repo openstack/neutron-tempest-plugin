@@ -36,8 +36,13 @@ class PortForwardingTestJSON(base.BaseNetworkTest):
         # Create network, subnet, router and add interface
         cls.network = cls.create_network()
         cls.subnet = cls.create_subnet(cls.network)
+        router_kwargs = {
+            'external_network_id': cls.ext_net_id
+        }
+        if utils.is_extension_enabled('dvr', 'network'):
+            router_kwargs['distributed'] = True
         cls.router = cls.create_router(data_utils.rand_name('router'),
-                                       external_network_id=cls.ext_net_id)
+                                       **router_kwargs)
         cls.create_router_interface(cls.router['id'], cls.subnet['id'])
 
     @decorators.idempotent_id('829a446e-46bc-41ce-b442-6e428aeb3c19')
@@ -227,6 +232,8 @@ class PortForwardingTestJSON(base.BaseNetworkTest):
 
     @decorators.idempotent_id('4ca72d40-93e4-485f-a876-76caf33c1fe6')
     def test_associate_port_forwarding_to_port_with_fip(self):
+        if not utils.is_extension_enabled('dvr', 'network'):
+            raise self.skipTest("Test valid only for DVR environments.")
         port = self.create_port(self.network)
         self.create_floatingip(port=port)
         fip_for_pf = self.create_floatingip()
